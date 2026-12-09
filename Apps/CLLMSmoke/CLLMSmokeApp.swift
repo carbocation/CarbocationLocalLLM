@@ -1,3 +1,4 @@
+import AVFoundation
 import CarbocationLocalLLM
 import CarbocationLocalLLMRuntime
 import CarbocationLocalLLMRuntimeUI
@@ -71,12 +72,22 @@ private enum CLLMSmokeMetadata {
     static let selectedModelDefaultsKey = "CLLMSmoke.selectedModelID"
 }
 
+private enum CLLMSmokePane: String, CaseIterable, Identifiable {
+    case smokeOutput = "Smoke Output"
+    case liveAudio = "Live Audio"
+
+    var id: String { rawValue }
+}
+
 @MainActor
 private struct SmokeRootView: View {
     private let library: ModelLibrary
     @State private var selectedModelID: String
+    @State private var selectedPane: CLLMSmokePane = .smokeOutput
     @State private var showImageImporter = false
+    @State private var showAudioImporter = false
     @State private var smoke = SmokeState()
+    @State private var audioStream = LiveAudioStreamState()
 
     init() {
         library = Self.makeLibrary()
@@ -97,6 +108,17 @@ private struct SmokeRootView: View {
             ) { result in
                 smoke.handleImageImport(result)
             }
+            .fileImporter(
+                isPresented: $showAudioImporter,
+                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio, .aiff],
+                allowsMultipleSelection: false
+            ) { result in
+                audioStream.handleAudioFileImport(
+                    result,
+                    selectedModelID: selectedModelID,
+                    library: library
+                )
+            }
     }
 
     @ViewBuilder
@@ -109,12 +131,27 @@ private struct SmokeRootView: View {
 
             Divider()
 
-            outputPane
-                .padding(20)
-                .frame(width: 460)
-                .frame(minHeight: 680)
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("Mode", selection: $selectedPane) {
+                    ForEach(CLLMSmokePane.allCases) { pane in
+                        Text(pane.rawValue).tag(pane)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                switch selectedPane {
+                case .smokeOutput:
+                    outputPane
+                case .liveAudio:
+                    liveAudioPane
+                }
+            }
+            .padding(20)
+            .frame(width: 480)
+            .frame(minHeight: 680)
         }
-        .frame(minWidth: 1_080, minHeight: 680)
+        .frame(minWidth: 1_100, minHeight: 680)
 #else
         TabView {
             NavigationStack {
@@ -137,6 +174,18 @@ private struct SmokeRootView: View {
             .tabItem {
                 Label("Output", systemImage: "text.bubble")
             }
+
+            NavigationStack {
+                ScrollView {
+                    liveAudioPane
+                        .padding()
+                }
+                .navigationTitle("Live Audio")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .tabItem {
+                Label("Audio", systemImage: "waveform")
+            }
         }
 #endif
     }
@@ -147,11 +196,123 @@ private struct SmokeRootView: View {
             selectedModelID: $selectedModelID,
             title: CLLMSmokeMetadata.displayName,
             confirmTitle: smoke.isRunning ? "Running" : "Run Smoke Test",
-            confirmDisabled: smoke.isRunning,
+            confirmDisabled: smoke.isRunning || audioStream.isStreaming,
             onConfirmSelection: { selection in
                 smoke.run(selection: selection, library: library)
             }
         )
+    }
+
+    private var liveAudioPane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Realtime Audio Stream (mtmd_audio_stream)")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    audioStream.clear()
+                } label: {
+                    Label("Clear", systemImage: "xmark.circle")
+                }
+                .disabled((audioStream.transcript.isEmpty && audioStream.eventLog.isEmpty) || audioStream.isStreaming)
+            }
+
+            Text("Streams live mic or file PCM through LocalLLMEngine.streamAudio (Voxtral Realtime, LFM3-Audio, Gemma 4 Audio, VibeVoice-ASR).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Step:")
+                        .font(.caption.weight(.semibold))
+                    Picker("Step ms", selection: $audioStream.stepMilliseconds) {
+                        Text("160 ms").tag(160)
+                        Text("320 ms").tag(320)
+                        Text("640 ms").tag(640)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(audioStream.isStreaming)
+                }
+
+                TextField(
+                    "Optional opening prompt (e.g. LFM3-Audio ASR prompt)",
+                    text: $audioStream.openingPrompt
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .disabled(audioStream.isStreaming)
+
+                HStack(spacing: 8) {
+                    if audioStream.isStreaming {
+                        Button {
+                            audioStream.flushPause()
+                        } label: {
+                            Label("Flush Pause", systemImage: "pause.circle")
+                        }
+                        .disabled(!audioStream.isMicrophoneActive)
+
+                        Button(role: .destructive) {
+                            audioStream.stop()
+                        } label: {
+                            Label("Stop", systemImage: "stop.circle.fill")
+                        }
+                    } else {
+                        Button {
+                            audioStream.startMicrophoneStream(
+                                selectedModelID: selectedModelID,
+                                library: library
+                            )
+                        } label: {
+                            Label("Start Mic", systemImage: "mic.fill")
+                        }
+                        .disabled(smoke.isRunning || selectedModelID.isEmpty)
+
+                        Button {
+                            showAudioImporter = true
+                        } label: {
+                            Label("Stream File", systemImage: "waveform.badge.plus")
+                        }
+                        .disabled(smoke.isRunning || selectedModelID.isEmpty)
+                    }
+                }
+
+                if !audioStream.statusLine.isEmpty {
+                    Text(audioStream.statusLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Live Transcript")
+                    .font(.subheadline.weight(.semibold))
+                ScrollView {
+                    Text(audioStream.transcript.isEmpty ? "No transcript tokens received yet." : audioStream.transcript)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+                        .padding(8)
+                        .textSelection(.enabled)
+                }
+                .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 6))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Stream Events")
+                    .font(.subheadline.weight(.semibold))
+                ScrollView {
+                    Text(audioStream.eventLog.isEmpty ? "Select a streaming-audio GGUF model with its mmproj and press Start Mic or Stream File." : audioStream.eventLog)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+                        .padding(8)
+                        .textSelection(.enabled)
+                }
+                .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 6))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var outputPane: some View {
@@ -523,11 +684,491 @@ private struct SmokeJSONPayload: Codable {
 
 private enum SmokeError: LocalizedError {
     case invalidJSON(String)
+    case noModelSelected
+    case microphonePermissionDenied
+    case audioInputUnavailable(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidJSON(let response):
             return "Response was not valid JSON for the smoke schema: \(response)"
+        case .noModelSelected:
+            return "Select a GGUF model with a streaming-audio mmproj first."
+        case .microphonePermissionDenied:
+            return "Microphone permission was denied."
+        case .audioInputUnavailable(let detail):
+            return "Audio input unavailable: \(detail)"
         }
+    }
+}
+
+@MainActor
+@Observable
+private final class LiveAudioStreamState {
+    var transcript = ""
+    var eventLog = ""
+    var statusLine = ""
+    var stepMilliseconds = 320
+    var openingPrompt = ""
+    var isStreaming = false
+    var isMicrophoneActive = false
+
+    private var streamTask: Task<Void, Never>?
+    private var captureController: LiveMicrophoneCaptureController?
+
+    func clear() {
+        transcript = ""
+        eventLog = ""
+        statusLine = ""
+    }
+
+    func flushPause() {
+        captureController?.requestPauseFlush()
+        appendLog("action: requested non-final flush (pause)")
+    }
+
+    func stop() {
+        if let captureController {
+            statusLine = "Draining final audio…"
+            captureController.stop()
+            self.captureController = nil
+            isMicrophoneActive = false
+            appendLog("action: stopped microphone capture; draining final stream")
+        } else {
+            streamTask?.cancel()
+            statusLine = "Cancelling stream…"
+        }
+    }
+
+    func startMicrophoneStream(selectedModelID: String, library: ModelLibrary) {
+        guard !isStreaming else { return }
+        isStreaming = true
+        transcript = ""
+        eventLog = ""
+        statusLine = "Checking microphone permission…"
+
+        let prompt = openingPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stepMs = stepMilliseconds
+        streamTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runMicrophoneStream(
+                selectedModelID: selectedModelID,
+                library: library,
+                prompt: prompt.isEmpty ? nil : prompt,
+                stepMilliseconds: stepMs
+            )
+            self.isMicrophoneActive = false
+            self.captureController = nil
+            self.isStreaming = false
+            self.streamTask = nil
+        }
+    }
+
+    func handleAudioFileImport(
+        _ result: Result<[URL], Error>,
+        selectedModelID: String,
+        library: ModelLibrary
+    ) {
+        guard !isStreaming else { return }
+        do {
+            guard let url = try result.get().first else { return }
+            isStreaming = true
+            transcript = ""
+            eventLog = ""
+            statusLine = "Loading \(url.lastPathComponent)…"
+
+            let prompt = openingPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stepMs = stepMilliseconds
+            streamTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.runFileStream(
+                    url: url,
+                    selectedModelID: selectedModelID,
+                    library: library,
+                    prompt: prompt.isEmpty ? nil : prompt,
+                    stepMilliseconds: stepMs
+                )
+                self.isStreaming = false
+                self.streamTask = nil
+            }
+        } catch {
+            appendLog("file: failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func runMicrophoneStream(
+        selectedModelID: String,
+        library: ModelLibrary,
+        prompt: String?,
+        stepMilliseconds: Int
+    ) async {
+        do {
+            let granted = await Self.requestMicrophonePermission()
+            guard granted else {
+                throw SmokeError.microphonePermissionDenied
+            }
+
+            let (engine, loaded, targetRate) = try await loadStreamingEngine(
+                selectedModelID: selectedModelID,
+                library: library
+            )
+            defer {
+                Task { await engine.unload() }
+            }
+
+            let controller = LiveMicrophoneCaptureController()
+            let chunks = try controller.start()
+            self.captureController = controller
+            self.isMicrophoneActive = true
+            self.statusLine = "Live mic -> \(loaded.displayName) (\(targetRate) Hz)"
+            appendLog("mic: started capture at \(controller.inputSampleRate) Hz -> target \(targetRate) Hz")
+
+            let startedAt = Date()
+            let result = try await engine.streamAudio(
+                chunks: chunks,
+                options: LocalLLMAudioStreamOptions(
+                    stepMilliseconds: stepMilliseconds,
+                    prompt: prompt,
+                    generationOptions: GenerationOptions(temperature: 0)
+                ),
+                onEvent: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.handle(event: event)
+                    }
+                }
+            )
+
+            let elapsed = Date().timeIntervalSince(startedAt)
+            statusLine = String(
+                format: "Done: %d tokens in %.2fs (%@)",
+                result.generatedTokens,
+                elapsed,
+                result.stopReason
+            )
+        } catch is CancellationError {
+            statusLine = "Cancelled"
+            appendLog("stream: cancelled")
+        } catch {
+            captureController?.stop()
+            captureController = nil
+            isMicrophoneActive = false
+            statusLine = "Failed"
+            appendLog("stream: failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func runFileStream(
+        url: URL,
+        selectedModelID: String,
+        library: ModelLibrary,
+        prompt: String?,
+        stepMilliseconds: Int
+    ) async {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let decoded = try Self.readMonoPCMFloat32(from: url)
+            appendLog(String(
+                format: "file: %@ (%d samples @ %d Hz, %.2fs)",
+                url.lastPathComponent,
+                decoded.samples.count,
+                decoded.sampleRate,
+                Double(decoded.samples.count) / Double(max(1, decoded.sampleRate))
+            ))
+
+            let (engine, loaded, targetRate) = try await loadStreamingEngine(
+                selectedModelID: selectedModelID,
+                library: library
+            )
+            defer {
+                Task { await engine.unload() }
+            }
+
+            statusLine = "Streaming \(url.lastPathComponent) -> \(loaded.displayName) (\(targetRate) Hz)…"
+            let startedAt = Date()
+            let chunkFrames = max(1_600, (decoded.sampleRate * stepMilliseconds) / 1_000)
+            let result = try await engine.streamAudio(
+                samples: decoded.samples,
+                sampleRate: decoded.sampleRate,
+                chunkFrameCount: chunkFrames,
+                options: LocalLLMAudioStreamOptions(
+                    stepMilliseconds: stepMilliseconds,
+                    prompt: prompt,
+                    generationOptions: GenerationOptions(temperature: 0)
+                ),
+                onEvent: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.handle(event: event)
+                    }
+                }
+            )
+
+            let elapsed = Date().timeIntervalSince(startedAt)
+            statusLine = String(
+                format: "Done: %d tokens in %.2fs (%@)",
+                result.generatedTokens,
+                elapsed,
+                result.stopReason
+            )
+        } catch is CancellationError {
+            statusLine = "Cancelled"
+            appendLog("stream: cancelled")
+        } catch {
+            statusLine = "Failed"
+            appendLog("stream: failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func loadStreamingEngine(
+        selectedModelID: String,
+        library: ModelLibrary
+    ) async throws -> (LocalLLMEngine, LocalLLMLoadedModelInfo, Int) {
+        guard let selection = LLMModelSelection(storageValue: selectedModelID) else {
+            throw SmokeError.noModelSelected
+        }
+        statusLine = "Loading model…"
+        let engine = LocalLLMEngine(configuration: LocalLLMEngineConfiguration(
+            heartbeatInterval: 0.5
+        ))
+        let plan = await LocalLLMEngine.loadPlan(
+            from: selection.storageValue,
+            in: library,
+            refreshingLibrary: false
+        )
+        let requestedContext = plan?.requestedContext ?? 4_096
+        let loaded = try await engine.load(
+            selection: selection,
+            from: library,
+            requestedContext: requestedContext
+        )
+
+        appendLog("model: \(loaded.displayName) (context=\(loaded.contextSize), supportsAudio=\(loaded.supportsAudio))")
+        let supportsStreaming = try await engine.currentModelSupportsAudioStreaming()
+        let sampleRate = try await engine.currentAudioSampleRate()
+        appendLog("audioStream: supported=\(supportsStreaming) sampleRate=\(sampleRate.map(String.init) ?? "none")")
+        guard supportsStreaming, let sampleRate else {
+            await engine.unload()
+            throw LLMEngineError.multimodalProjectorUnsupported(
+                "Loaded model '\(loaded.displayName)' does not support mtmd_audio_stream. Attach a streaming-audio mmproj (e.g. Voxtral Realtime, LFM3-Audio, Gemma 4 Audio, VibeVoice-ASR)."
+            )
+        }
+        return (engine, loaded, sampleRate)
+    }
+
+    private func handle(event: LocalLLMAudioStreamEvent) {
+        switch event {
+        case .started(let sampleRate):
+            appendLog("event: started sampleRate=\(sampleRate) Hz")
+        case .textDelta(let delta):
+            transcript.append(delta)
+        case .sequenceReset:
+            appendLog("event: sequence-reset")
+        case .flushCompleted(let rows):
+            appendLog("event: flush-completed processedRows=\(rows)")
+        case .completed(let text, let generatedTokens, let stopReason):
+            if transcript.isEmpty && !text.isEmpty {
+                transcript = text
+            }
+            appendLog("event: completed tokens=\(generatedTokens) stopReason=\(stopReason)")
+        }
+    }
+
+    private func appendLog(_ line: String) {
+        if eventLog.isEmpty {
+            eventLog = line
+        } else {
+            eventLog += "\n\(line)"
+        }
+    }
+
+    private static func requestMicrophonePermission() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await withCheckedContinuation { continuation in
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    private static func readMonoPCMFloat32(from url: URL) throws -> (samples: [Float], sampleRate: Int) {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let sampleRate = Int(format.sampleRate.rounded())
+        guard sampleRate > 0 else {
+            throw SmokeError.audioInputUnavailable("Invalid audio file sample rate.")
+        }
+
+        var mono: [Float] = []
+        let chunkCapacity: AVAudioFrameCount = 16_384
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkCapacity) else {
+            throw SmokeError.audioInputUnavailable("Could not allocate AVAudioPCMBuffer.")
+        }
+
+        while true {
+            buffer.frameLength = 0
+            try file.read(into: buffer)
+            let frames = Int(buffer.frameLength)
+            if frames == 0 {
+                break
+            }
+            mono.append(contentsOf: LiveMicrophoneCaptureController.extractMonoSamples(from: buffer))
+        }
+        return (mono, sampleRate)
+    }
+}
+
+private final class LiveMicrophoneCaptureController: @unchecked Sendable {
+    private let lock = NSLock()
+    private let engine = AVAudioEngine()
+    private var continuation: AsyncThrowingStream<LocalLLMAudioStreamChunk, Error>.Continuation?
+    private(set) var inputSampleRate: Int = 48_000
+    private var isStopped = false
+
+    func start() throws -> AsyncThrowingStream<LocalLLMAudioStreamChunk, Error> {
+#if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        // Bit 0x4 maps to allowBluetooth (iOS < 26) and allowBluetoothHFP (iOS 26+).
+        let categoryOptions: AVAudioSession.CategoryOptions = [
+            .defaultToSpeaker,
+            AVAudioSession.CategoryOptions(rawValue: 0x4)
+        ]
+        try session.setCategory(.playAndRecord, mode: .measurement, options: categoryOptions)
+        try session.setActive(true)
+#endif
+        let inputNode = engine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        let rate = Int(format.sampleRate.rounded())
+        guard rate > 0, format.channelCount > 0 else {
+            throw SmokeError.audioInputUnavailable("Microphone input reported \(rate) Hz / \(format.channelCount) channels.")
+        }
+        inputSampleRate = rate
+
+        var capturedContinuation: AsyncThrowingStream<LocalLLMAudioStreamChunk, Error>.Continuation?
+        let stream = AsyncThrowingStream<LocalLLMAudioStreamChunk, Error> { continuation in
+            capturedContinuation = continuation
+            continuation.onTermination = { [weak self] _ in
+                self?.stop()
+            }
+        }
+        guard let continuation = capturedContinuation else {
+            throw SmokeError.audioInputUnavailable("Could not initialize audio chunk stream.")
+        }
+        lock.lock()
+        self.continuation = continuation
+        self.isStopped = false
+        lock.unlock()
+
+        inputNode.installTap(onBus: 0, bufferSize: 4_096, format: format) { [weak self] buffer, _ in
+            guard let self else { return }
+            let mono = Self.extractMonoSamples(from: buffer)
+            guard !mono.isEmpty else { return }
+            self.lock.lock()
+            let activeContinuation = self.isStopped ? nil : self.continuation
+            self.lock.unlock()
+            activeContinuation?.yield(LocalLLMAudioStreamChunk(
+                samples: mono,
+                sampleRate: rate,
+                flushAfterPush: false
+            ))
+        }
+
+        engine.prepare()
+        try engine.start()
+        return stream
+    }
+
+    func requestPauseFlush() {
+        lock.lock()
+        let activeContinuation = isStopped ? nil : continuation
+        let rate = inputSampleRate
+        lock.unlock()
+        activeContinuation?.yield(LocalLLMAudioStreamChunk(
+            samples: [],
+            sampleRate: rate,
+            flushAfterPush: true
+        ))
+    }
+
+    func stop() {
+        lock.lock()
+        if isStopped {
+            lock.unlock()
+            return
+        }
+        isStopped = true
+        let activeContinuation = continuation
+        continuation = nil
+        lock.unlock()
+
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+#if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+#endif
+        activeContinuation?.finish()
+    }
+
+    static func extractMonoSamples(from buffer: AVAudioPCMBuffer) -> [Float] {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return [] }
+        let channels = Int(buffer.format.channelCount)
+        guard channels > 0 else { return [] }
+
+        if let floatChannels = buffer.floatChannelData {
+            if buffer.format.isInterleaved {
+                let ptr = floatChannels[0]
+                if channels == 1 {
+                    return (0..<frames).map { index in
+                        let v = ptr[index]
+                        return v.isFinite ? v : 0
+                    }
+                }
+                let scale = 1.0 / Float(channels)
+                var mono = [Float](repeating: 0, count: frames)
+                for frame in 0..<frames {
+                    var sum: Float = 0
+                    let base = frame * channels
+                    for ch in 0..<channels {
+                        let v = ptr[base + ch]
+                        if v.isFinite { sum += v }
+                    }
+                    mono[frame] = sum * scale
+                }
+                return mono
+            } else {
+                if channels == 1 {
+                    let ptr = floatChannels[0]
+                    return (0..<frames).map { index in
+                        let v = ptr[index]
+                        return v.isFinite ? v : 0
+                    }
+                }
+                let scale = 1.0 / Float(channels)
+                var mono = [Float](repeating: 0, count: frames)
+                for frame in 0..<frames {
+                    var sum: Float = 0
+                    for ch in 0..<channels {
+                        let v = floatChannels[ch][frame]
+                        if v.isFinite { sum += v }
+                    }
+                    mono[frame] = sum * scale
+                }
+                return mono
+            }
+        }
+        return []
     }
 }

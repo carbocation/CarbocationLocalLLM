@@ -3,6 +3,11 @@ import CarbocationLlamaRuntime
 import CarbocationLocalLLM
 import Foundation
 
+public typealias LocalLLMAudioStreamChunk = LlamaAudioStreamChunk
+public typealias LocalLLMAudioStreamOptions = LlamaAudioStreamOptions
+public typealias LocalLLMAudioStreamEvent = LlamaAudioStreamEvent
+public typealias LocalLLMAudioStreamResult = LlamaAudioStreamResult
+
 public struct LocalLLMEngineConfiguration: Hashable, Sendable {
     public static let defaultMTPMaxDraftTokens = LlamaEngineConfiguration.defaultMTPMaxDraftTokens
 
@@ -1131,6 +1136,144 @@ public actor LocalLLMEngine: LLMEngine, LLMPhasedGenerationProvider, LLMMultimod
             } catch {
                 throw LocalLLMEngineError.systemModelGenerationFailed(error.localizedDescription)
             }
+        }
+    }
+
+    public func currentModelSupportsAudioStreaming() async throws -> Bool {
+        guard let route = lifecycle.routingSnapshot else {
+            throw LocalLLMEngineError.noSelectionLoaded
+        }
+
+        switch route.info.selection {
+        case .installed:
+            do {
+                let supported = try await withInstalledLlamaRuntime(route) { [llamaEngine] in
+                    try await llamaEngine.currentModelSupportsAudioStreaming()
+                }
+                await refreshInstalledInputModalities(for: route)
+                return supported
+            } catch {
+                await refreshInstalledInputModalities(for: route)
+                throw error
+            }
+        case .system(.appleIntelligence):
+            return false
+        }
+    }
+
+    public func currentAudioSampleRate() async throws -> Int? {
+        guard let route = lifecycle.routingSnapshot else {
+            throw LocalLLMEngineError.noSelectionLoaded
+        }
+
+        switch route.info.selection {
+        case .installed:
+            do {
+                let rate = try await withInstalledLlamaRuntime(route) { [llamaEngine] in
+                    try await llamaEngine.currentAudioSampleRate()
+                }
+                await refreshInstalledInputModalities(for: route)
+                return rate
+            } catch {
+                await refreshInstalledInputModalities(for: route)
+                throw error
+            }
+        case .system(.appleIntelligence):
+            return nil
+        }
+    }
+
+    public func streamAudio(
+        chunks: AsyncThrowingStream<LocalLLMAudioStreamChunk, Error>,
+        options: LocalLLMAudioStreamOptions = LocalLLMAudioStreamOptions(),
+        onEvent: @escaping @Sendable (LocalLLMAudioStreamEvent) -> Void = { _ in }
+    ) async throws -> LocalLLMAudioStreamResult {
+        guard let route = lifecycle.routingSnapshot else {
+            throw LocalLLMEngineError.noSelectionLoaded
+        }
+
+        switch route.info.selection {
+        case .installed:
+            do {
+                let result = try await withInstalledLlamaRuntime(route) { [llamaEngine] in
+                    try await llamaEngine.streamAudio(
+                        chunks: chunks,
+                        options: options,
+                        onEvent: onEvent
+                    )
+                }
+                await refreshInstalledInputModalities(for: route)
+                return result
+            } catch {
+                await refreshInstalledInputModalities(for: route)
+                throw error
+            }
+        case .system(.appleIntelligence):
+            throw LLMEngineError.unsupportedInputModality(.audio)
+        }
+    }
+
+    public func streamAudio(
+        chunks: AsyncStream<LocalLLMAudioStreamChunk>,
+        options: LocalLLMAudioStreamOptions = LocalLLMAudioStreamOptions(),
+        onEvent: @escaping @Sendable (LocalLLMAudioStreamEvent) -> Void = { _ in }
+    ) async throws -> LocalLLMAudioStreamResult {
+        guard let route = lifecycle.routingSnapshot else {
+            throw LocalLLMEngineError.noSelectionLoaded
+        }
+
+        switch route.info.selection {
+        case .installed:
+            do {
+                let result = try await withInstalledLlamaRuntime(route) { [llamaEngine] in
+                    try await llamaEngine.streamAudio(
+                        chunks: chunks,
+                        options: options,
+                        onEvent: onEvent
+                    )
+                }
+                await refreshInstalledInputModalities(for: route)
+                return result
+            } catch {
+                await refreshInstalledInputModalities(for: route)
+                throw error
+            }
+        case .system(.appleIntelligence):
+            throw LLMEngineError.unsupportedInputModality(.audio)
+        }
+    }
+
+    public func streamAudio(
+        samples: [Float],
+        sampleRate: Int = 16_000,
+        chunkFrameCount: Int = 4_800,
+        options: LocalLLMAudioStreamOptions = LocalLLMAudioStreamOptions(),
+        onEvent: @escaping @Sendable (LocalLLMAudioStreamEvent) -> Void = { _ in }
+    ) async throws -> LocalLLMAudioStreamResult {
+        guard let route = lifecycle.routingSnapshot else {
+            throw LocalLLMEngineError.noSelectionLoaded
+        }
+
+        switch route.info.selection {
+        case .installed:
+            do {
+                let result = try await withInstalledLlamaRuntime(route) { [llamaEngine] in
+                    try await llamaEngine.streamAudio(
+                        samples: samples,
+                        sampleRate: sampleRate,
+                        chunkFrameCount: chunkFrameCount,
+                        options: options,
+                        onEvent: onEvent
+                    )
+                }
+                await refreshInstalledInputModalities(for: route)
+                return result
+            } catch {
+                await refreshInstalledInputModalities(for: route)
+                throw error
+            }
+        case .system(.appleIntelligence):
+            throw LLMEngineError.unsupportedInputModality(.audio)
         }
     }
 }

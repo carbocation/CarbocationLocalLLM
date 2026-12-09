@@ -65,6 +65,37 @@ final class CarbocationLocalLLMRuntimeTests: XCTestCase {
         XCTAssertNil(configuration.llamaMicroBatchSizeLimit)
     }
 
+    func testLocalLLMEngineAudioStreamingRequiresLoadedSelection() async throws {
+        let engine = LocalLLMEngine()
+
+        do {
+            _ = try await engine.currentModelSupportsAudioStreaming()
+            XCTFail("Expected noSelectionLoaded when querying audio streaming support without a model.")
+        } catch let error as LocalLLMEngineError {
+            guard case .noSelectionLoaded = error else {
+                return XCTFail("Expected noSelectionLoaded, got \(error)")
+            }
+        }
+
+        do {
+            _ = try await engine.currentAudioSampleRate()
+            XCTFail("Expected noSelectionLoaded when querying audio sample rate without a model.")
+        } catch let error as LocalLLMEngineError {
+            guard case .noSelectionLoaded = error else {
+                return XCTFail("Expected noSelectionLoaded, got \(error)")
+            }
+        }
+
+        do {
+            _ = try await engine.streamAudio(samples: [Float](repeating: 0, count: 1_600), sampleRate: 16_000)
+            XCTFail("Expected noSelectionLoaded when streaming audio without a model.")
+        } catch let error as LocalLLMEngineError {
+            guard case .noSelectionLoaded = error else {
+                return XCTFail("Expected noSelectionLoaded, got \(error)")
+            }
+        }
+    }
+
     private static func loadedInfo(
         selection: LLMModelSelection,
         displayName: String
