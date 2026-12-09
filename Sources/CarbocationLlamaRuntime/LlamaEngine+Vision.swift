@@ -101,6 +101,15 @@ extension LlamaEngine {
         projectorSupportedInputModalities(at: url).contains(.audio)
     }
 
+    public nonisolated static func projectorSupportsAudioGeneration(at url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return false
+        }
+        return url.path.withCString { cPath in
+            carbocation_mtmd_get_cap_from_file_bridge(cPath).gen_audio
+        }
+    }
+
     public nonisolated static func projectorSupportedInputModalities(at url: URL) -> Set<LLMInputModality> {
         guard FileManager.default.fileExists(atPath: url.path) else {
             return []

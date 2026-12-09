@@ -376,7 +376,7 @@ public actor LlamaEngine: LLMEngine, LLMPhasedGenerationProvider, LLMMultimodalG
     var model: OpaquePointer?
     var context: OpaquePointer?
     var vocabulary: OpaquePointer?
-    private var mtpContext: UnsafeMutableRawPointer?
+    var mtpContext: UnsafeMutableRawPointer?
     var multimodalProjectorState: MultimodalProjectorState = .missing
     var mtpCachedPromptTokens: [llama_token]?
     var promptCheckpoint: UnsafeMutableRawPointer?

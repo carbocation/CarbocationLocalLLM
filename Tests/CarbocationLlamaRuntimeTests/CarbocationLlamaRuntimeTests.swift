@@ -282,6 +282,96 @@ final class CarbocationLlamaRuntimeTests: XCTestCase {
         }
     }
 
+    func testLlamaAudioResamplerDownsamplesAndPreservesStateAcrossChunks() throws {
+        let resampler = try LlamaAudioResampler(inputSampleRate: 48_000, outputSampleRate: 16_000)
+        let inputCount = 48_000
+        let frequency: Double = 440.0
+        let sine: [Float] = (0..<inputCount).map { index in
+            Float(0.5 * sin(2.0 * Double.pi * frequency * Double(index) / 48_000.0))
+        }
+
+        // Feed in 100 ms chunks (4800 samples at 48 kHz) to verify stateful continuity.
+        var output: [Float] = []
+        let chunkSize = 4_800
+        for start in stride(from: 0, to: sine.count, by: chunkSize) {
+            let chunk = Array(sine[start..<min(start + chunkSize, sine.count)])
+            let resampled = try resampler.process(chunk)
+            output.append(contentsOf: resampled)
+        }
+
+        XCTAssertTrue(output.allSatisfy(\.isFinite))
+        // 48 kHz -> 16 kHz (3:1) over 1 second should produce ~16,000 samples (allowing LPF latency).
+        XCTAssertGreaterThan(output.count, 15_500)
+        XCTAssertLessThanOrEqual(output.count, 16_100)
+        let rms = sqrt(output.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(output.count))
+        XCTAssertEqual(rms, 0.5 / sqrt(2.0), accuracy: 0.03)
+    }
+
+    func testLlamaAudioResamplerPassthroughUpsampleAndValidation() throws {
+        let passthrough = try LlamaAudioResampler(inputSampleRate: 16_000, outputSampleRate: 16_000)
+        let samples: [Float] = [0.0, 0.25, -0.5, 0.75]
+        XCTAssertEqual(try passthrough.process(samples), samples)
+        XCTAssertEqual(try passthrough.process([]), [])
+
+        let upsampler = try LlamaAudioResampler(inputSampleRate: 16_000, outputSampleRate: 24_000)
+        let upsampled = try upsampler.process([Float](repeating: 0.2, count: 1_600))
+        XCTAssertTrue(upsampled.allSatisfy(\.isFinite))
+        XCTAssertGreaterThan(upsampled.count, 2_200)
+        XCTAssertLessThanOrEqual(upsampled.count, 2_450)
+
+        XCTAssertThrowsError(try LlamaAudioResampler(inputSampleRate: 0, outputSampleRate: 16_000)) { error in
+            guard case LLMEngineError.invalidAudioData = error else {
+                return XCTFail("Expected invalidAudioData, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try LlamaAudioResampler(inputSampleRate: 16_000, outputSampleRate: -1)) { error in
+            guard case LLMEngineError.invalidAudioData = error else {
+                return XCTFail("Expected invalidAudioData, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try passthrough.process([0.0, .nan])) { error in
+            guard case LLMEngineError.invalidAudioData = error else {
+                return XCTFail("Expected invalidAudioData, got \(error)")
+            }
+        }
+    }
+
+    func testAudioStreamAndProjectorCapabilitiesWhenUnloaded() async throws {
+        let missingURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("missing-mmproj-\(UUID().uuidString).gguf")
+        XCTAssertFalse(LlamaEngine.projectorSupportsAudioGeneration(at: missingURL))
+        XCTAssertFalse(LlamaEngine.projectorSupportsAudio(at: missingURL))
+        XCTAssertFalse(LlamaEngine.projectorSupportsVision(at: missingURL))
+
+        let engine = LlamaEngine()
+        do {
+            _ = try await engine.currentModelSupportsAudioStreaming()
+            XCTFail("Expected noModelLoaded when querying audio streaming support without a model.")
+        } catch let error as LLMEngineError {
+            guard case .noModelLoaded = error else {
+                return XCTFail("Expected noModelLoaded, got \(error)")
+            }
+        }
+
+        do {
+            _ = try await engine.currentAudioSampleRate()
+            XCTFail("Expected noModelLoaded when querying audio sample rate without a model.")
+        } catch let error as LLMEngineError {
+            guard case .noModelLoaded = error else {
+                return XCTFail("Expected noModelLoaded, got \(error)")
+            }
+        }
+
+        do {
+            _ = try await engine.streamAudio(samples: [Float](repeating: 0, count: 1_600), sampleRate: 16_000)
+            XCTFail("Expected noModelLoaded when streaming audio without a model.")
+        } catch let error as LLMEngineError {
+            guard case .noModelLoaded = error else {
+                return XCTFail("Expected noModelLoaded, got \(error)")
+            }
+        }
+    }
+
     func testVisionTokenAccountingUsesContextPositionCostWhenHigher() {
         XCTAssertEqual(LlamaVisionTokenAccounting.contextCost(tokenCount: 12, positionCount: 9), 12)
         XCTAssertEqual(LlamaVisionTokenAccounting.contextCost(tokenCount: 12, positionCount: 20), 20)

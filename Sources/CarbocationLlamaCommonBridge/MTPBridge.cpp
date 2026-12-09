@@ -21,36 +21,11 @@ struct carbocation_llama_prompt_checkpoint_impl {
     bool active = false;
 };
 
-void clear_batch(llama_batch & batch) {
-    batch.n_tokens = 0;
-}
-
-bool add_token(
-    llama_batch & batch,
-    int32_t capacity,
-    llama_token token,
-    llama_pos position,
-    int8_t logits
-) {
-    if (batch.n_tokens >= capacity) {
-        return false;
-    }
-
-    const int32_t index = batch.n_tokens;
-    batch.token[index] = token;
-    batch.pos[index] = position;
-    batch.n_seq_id[index] = 1;
-    batch.seq_id[index][0] = sequence_id;
-    batch.logits[index] = logits;
-    batch.n_tokens += 1;
-    return true;
-}
-
 struct carbocation_llama_mtp_context_impl {
     llama_context * target_context = nullptr;
     llama_context * draft_context = nullptr;
 
-    llama_batch target_batch = {};
+    common_batch target_batch;
     int32_t target_batch_capacity = 0;
 
     common_params_speculative params;
@@ -205,21 +180,21 @@ int32_t decode_target_tokens(
         context->verification_checkpoint_active = false;
     }
 
-    clear_batch(context->target_batch);
+    context->target_batch.clear();
     for (int32_t index = 0; index < token_count; ++index) {
-        const bool added = add_token(
-            context->target_batch,
-            context->target_batch_capacity,
+        context->target_batch.add(
             tokens[index],
             start_position + index,
-            (logits_for_all_tokens || (request_last_token_logits && index == token_count - 1)) ? 1 : 0
+            sequence_id,
+            logits_for_all_tokens || (request_last_token_logits && index == token_count - 1)
         );
-        if (!added) {
-            return -2;
-        }
     }
 
-    const int32_t target_result = llama_decode(context->target_context, context->target_batch);
+    const int32_t target_result = llama_process(
+        context->target_context,
+        LLAMA_PROCESS_TYPE_DECODE,
+        context->target_batch.get()
+    );
     if (target_result != 0) {
         return target_result;
     }
@@ -258,11 +233,11 @@ int32_t decode_target_tokens(
 }
 
 int32_t process_last_target_batch(carbocation_llama_mtp_context_impl * context) {
-    if (context == nullptr || context->speculative == nullptr || context->target_batch.n_tokens <= 0) {
+    if (context == nullptr || context->speculative == nullptr || context->target_batch.size() <= 0) {
         return -1;
     }
 
-    const int32_t start_position = context->target_batch.pos[0];
+    const int32_t start_position = context->target_batch.tokens[0].pos[0];
 
     if (!common_speculative_process(context->speculative, context->target_batch)) {
         llama_memory_seq_rm(
@@ -280,19 +255,16 @@ int32_t process_last_target_batch(carbocation_llama_mtp_context_impl * context) 
         return -3;
     }
 
-    if (start_position == static_cast<int32_t>(context->prompt_tokens.size())) {
-        context->prompt_tokens.insert(
-            context->prompt_tokens.end(),
-            context->target_batch.token,
-            context->target_batch.token + context->target_batch.n_tokens
+    if (start_position >= 0) {
+        if (start_position != static_cast<int32_t>(context->prompt_tokens.size())) {
+            context->prompt_tokens.resize(static_cast<size_t>(start_position));
+        }
+        context->prompt_tokens.reserve(
+            context->prompt_tokens.size() + context->target_batch.tokens.size()
         );
-    } else if (start_position >= 0) {
-        context->prompt_tokens.resize(static_cast<size_t>(start_position));
-        context->prompt_tokens.insert(
-            context->prompt_tokens.end(),
-            context->target_batch.token,
-            context->target_batch.token + context->target_batch.n_tokens
-        );
+        for (const auto & entry : context->target_batch.tokens) {
+            context->prompt_tokens.push_back(entry.id);
+        }
     }
 
     return 0;
@@ -424,7 +396,7 @@ extern "C" void * carbocation_llama_mtp_create(
     context->target_context = target_context;
     context->draft_context = draft_context;
     context->target_batch_capacity = static_cast<int32_t>(llama_n_batch(target_context));
-    context->target_batch = llama_batch_init(context->target_batch_capacity, 0, 1);
+    context->target_batch = common_batch(target_context);
 
     context->params.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
     context->params.draft.ctx_tgt = target_context;
@@ -435,7 +407,7 @@ extern "C" void * carbocation_llama_mtp_create(
     context->draft_context_sequence_removal = common_context_can_seq_rm(draft_context);
 
     if (context->target_batch_capacity <= 0 ||
-        context->target_batch.token == nullptr ||
+        context->target_batch.batch == nullptr ||
         !reset_speculative(context)) {
         carbocation_llama_mtp_free(context);
         return nullptr;
@@ -458,7 +430,8 @@ extern "C" void carbocation_llama_mtp_free(void * opaque_context) {
         context->speculative = nullptr;
     }
 
-    llama_batch_free(context->target_batch);
+    context->target_batch.clear();
+    context->target_batch.batch.reset();
 
     if (context->draft_context != nullptr) {
         llama_free(context->draft_context);

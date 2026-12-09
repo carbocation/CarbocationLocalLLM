@@ -21,7 +21,6 @@ struct carbocation_llama_chat_templates {
 
 struct carbocation_llama_chat_plan {
     common_chat_params value;
-    common_reasoning_format reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
     bool is_continuation = false;
     bool grammar_needs_prefill = false;
 };
@@ -167,7 +166,7 @@ bridge_json render_result_json(
     }
 
     return {
-        {"prompt", params.prompt},
+        {"prompt", params.prompt.str()},
         {"format", common_chat_format_name(params.format)},
         {"format_code", static_cast<int>(params.format)},
         {"grammar", params.grammar},
@@ -361,7 +360,7 @@ extern "C" carbocation_llama_chat_status carbocation_llama_chat_templates_render
         // llama.cpp only prefills template-generated output/tool grammars. A grammar
         // supplied by the application is already positioned at its root.
         result->grammar_needs_prefill = inputs.grammar.empty() && !result->value.grammar.empty();
-        if (result->value.prompt.empty()) {
+        if (result->value.prompt.str().empty()) {
             return fail(CARBOCATION_LLAMA_CHAT_STATUS_TEMPLATE_ERROR, "Chat template rendered an empty prompt", out_error);
         }
 
@@ -406,15 +405,10 @@ extern "C" carbocation_llama_chat_status carbocation_llama_chat_parser_create(
     try {
         auto parser = std::make_unique<carbocation_llama_chat_parser>();
         parser->params.format = plan->value.format;
-        parser->params.reasoning_format = plan->reasoning_format;
-        parser->params.generation_prompt = plan->value.generation_prompt;
-        parser->params.parse_tool_calls = true;
-        parser->params.is_continuation = plan->is_continuation;
-        if (!plan->value.parser.empty()) {
-            parser->params.parser.load(plan->value.parser);
-        }
-        if (parser->params.is_continuation) {
-            parser->previous = common_chat_parse("", true, parser->params);
+        parser->params.generation_prompt = common_chat_input(plan->value.generation_prompt);
+        parser->params.parser = plan->value.parser;
+        if (plan->is_continuation) {
+            parser->previous = common_chat_parse(common_chat_input(""), true, parser->params);
         }
         *out_parser = parser.release();
         return CARBOCATION_LLAMA_CHAT_STATUS_OK;
@@ -446,7 +440,7 @@ extern "C" carbocation_llama_chat_status carbocation_llama_chat_parser_update(
 
     try {
         const std::string generated_text = parser->generated_text + utf8_chunk;
-        common_chat_msg parsed = common_chat_parse(generated_text, is_partial, parser->params);
+        common_chat_msg parsed = common_chat_parse(common_chat_input(generated_text), is_partial, parser->params);
         bool used_raw_content_fallback = false;
         if (!is_partial && (parsed.empty() || !has_only_valid_tool_calls(parsed))) {
             parsed = {};
