@@ -192,6 +192,7 @@ enum LlamaAppleAudioDecoder {
             case .haveData, .inputRanDry:
                 continue
             case .endOfStream:
+                try normalizeDecodedSamples(&samples, location: location)
                 try LLMAudioInput.validateSamples(samples, sampleRate: sampleRate, location: location)
                 return samples
             case .error:
@@ -204,6 +205,26 @@ enum LlamaAppleAudioDecoder {
                     "AVFoundation returned an unknown audio conversion status.",
                     location: location
                 )
+            }
+        }
+    }
+
+    static func normalizeDecodedSamples(
+        _ samples: inout [Float],
+        location: LLMContentLocation
+    ) throws {
+        for index in samples.indices {
+            let sample = samples[index]
+            guard sample.isFinite else {
+                throw LLMEngineError.invalidAudioData(
+                    "PCM Float32 samples must be finite and normalized to [-1, 1].",
+                    location: location
+                )
+            }
+            if sample > 1 {
+                samples[index] = 1
+            } else if sample < -1 {
+                samples[index] = -1
             }
         }
     }

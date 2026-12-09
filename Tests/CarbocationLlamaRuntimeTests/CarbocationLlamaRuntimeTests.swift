@@ -221,6 +221,43 @@ final class CarbocationLlamaRuntimeTests: XCTestCase {
         XCTAssertTrue(samples.allSatisfy { $0.isFinite && $0 >= -1 && $0 <= 1 })
     }
 
+    func testAppleAudioDecoderClampsFullScaleM4AAndAACResamplingOvershoot() throws {
+        for (ext, format) in [("m4a", LLMAudioFormat.m4a), ("aac", LLMAudioFormat.aac)] {
+            let data = try makeFullScaleSquareWaveAACData(fileExtension: ext, duration: 0.25)
+            let samples = try LlamaAppleAudioDecoder.decodeFloat32Mono(
+                data: data,
+                format: format,
+                sampleRate: 16_000,
+                location: LLMContentLocation(messageIndex: 0, partIndex: 0)
+            )
+            XCTAssertGreaterThan(samples.count, 1_000)
+            XCTAssertTrue(samples.allSatisfy { $0.isFinite && $0 >= -1 && $0 <= 1 })
+        }
+    }
+
+    func testAppleAudioDecoderNormalizeClampsOvershootAndRejectsNonFinite() throws {
+        var samples: [Float] = [-1.08, -1.0, -0.5, 0, 0.5, 1.0, 1.04]
+        try LlamaAppleAudioDecoder.normalizeDecodedSamples(
+            &samples,
+            location: LLMContentLocation(messageIndex: 0, partIndex: 0)
+        )
+        XCTAssertEqual(samples, [-1.0, -1.0, -0.5, 0, 0.5, 1.0, 1.0])
+
+        var invalidSamples: [Float] = [0.1, .nan, 0.2]
+        do {
+            try LlamaAppleAudioDecoder.normalizeDecodedSamples(
+                &invalidSamples,
+                location: LLMContentLocation(messageIndex: 1, partIndex: 2)
+            )
+            XCTFail("Expected non-finite audio sample rejection.")
+        } catch let error as LLMEngineError {
+            guard case .invalidAudioData(_, let location) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(location, LLMContentLocation(messageIndex: 1, partIndex: 2))
+        }
+    }
+
     func testAppleAudioDecoderEnforcesDurationAfterDecode() throws {
         let data = try makeAACEncodedAudioData(
             fileExtension: "m4a",
@@ -3777,6 +3814,31 @@ private extension CarbocationLlamaRuntimeTests {
     }
 
     func makeAACEncodedAudioData(fileExtension: String, duration: TimeInterval) throws -> Data {
+        try makeAACEncodedAudioData(
+            fileExtension: fileExtension,
+            duration: duration,
+            sampleGenerator: { index, sampleRate in
+                Float(0.2 * sin(2 * Double.pi * 440 * Double(index) / sampleRate))
+            }
+        )
+    }
+
+    func makeFullScaleSquareWaveAACData(fileExtension: String, duration: TimeInterval) throws -> Data {
+        try makeAACEncodedAudioData(
+            fileExtension: fileExtension,
+            duration: duration,
+            sampleGenerator: { index, sampleRate in
+                let phase = sin(2 * Double.pi * 1_200 * Double(index) / sampleRate)
+                return phase >= 0 ? 0.99 : -0.99
+            }
+        )
+    }
+
+    func makeAACEncodedAudioData(
+        fileExtension: String,
+        duration: TimeInterval,
+        sampleGenerator: (Int, Double) -> Float
+    ) throws -> Data {
         let sampleRate = 44_100.0
         let frameCount = AVAudioFrameCount((duration * sampleRate).rounded(.up))
         guard let format = AVAudioFormat(
@@ -3791,7 +3853,7 @@ private extension CarbocationLlamaRuntimeTests {
 
         buffer.frameLength = frameCount
         for index in 0..<Int(frameCount) {
-            channel[index] = Float(0.2 * sin(2 * Double.pi * 440 * Double(index) / sampleRate))
+            channel[index] = sampleGenerator(index, sampleRate)
         }
 
         let url = FileManager.default.temporaryDirectory
