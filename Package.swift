@@ -365,6 +365,12 @@ let package = Package(
                 .headerSearchPath("../../Vendor/llama.cpp/ggml/src"),
                 .headerSearchPath("../../Vendor/llama.cpp/src"),
                 .headerSearchPath("../../Vendor/llama.cpp/vendor")
+            ],
+            linkerSettings: llamaUnsafeLinkerSettings + [
+                .linkedLibrary("c++"),
+                .linkedFramework("Metal"),
+                .linkedFramework("Accelerate"),
+                .linkedFramework("Foundation")
             ]
         ),
         .target(
@@ -375,6 +381,12 @@ let package = Package(
                 .headerSearchPath("../../Vendor/llama.cpp/tools/mtmd"),
                 .headerSearchPath("../../Vendor/llama.cpp/include"),
                 .headerSearchPath("../../Vendor/llama.cpp/ggml/include")
+            ],
+            linkerSettings: llamaUnsafeLinkerSettings + [
+                .linkedLibrary("c++"),
+                .linkedFramework("Metal"),
+                .linkedFramework("Accelerate"),
+                .linkedFramework("Foundation")
             ]
         ),
         .target(
